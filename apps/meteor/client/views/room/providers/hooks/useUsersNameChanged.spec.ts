@@ -166,6 +166,52 @@ describe('useUsersNameChanged', () => {
 		jest.advanceTimersByTime(5000);
 	});
 
+	it('consumes queued identity on status creation so a later REST response cannot discard or replay a stale name', async () => {
+		jest.useFakeTimers();
+		let resolveFetch!: (value: { users: Array<Record<string, unknown>> }) => void;
+		(sdk.rest.get as jest.Mock).mockReturnValue(
+			new Promise((resolve) => {
+				resolveFetch = resolve;
+			}),
+		);
+
+		const listener = jest.fn();
+		Presence.listen('u4', listener);
+		renderHook(() => useUsersNameChanged());
+
+		jest.advanceTimersByTime(500);
+		await Promise.resolve();
+
+		// First rename arrives while the REST fetch is in flight.
+		handler?.({ _id: 'u4', name: 'FirstRename', username: 'u4new' });
+
+		// A status event creates the store entry before the REST response returns.
+		Presence.notify({ _id: 'u4', status: 'online' as any });
+		expect(Presence.store.get('u4')).toStrictEqual({
+			_id: 'u4',
+			username: 'u4new',
+			name: 'FirstRename',
+			status: 'online',
+		});
+
+		// Second rename arrives after the entry exists.
+		handler?.({ _id: 'u4', name: 'SecondRename', username: 'u4final' });
+
+		// REST response omits u4 (fallback path); stale first rename must not replay.
+		resolveFetch({ users: [] });
+		await Promise.resolve();
+		await Promise.resolve();
+
+		expect(Presence.store.get('u4')).toStrictEqual({
+			_id: 'u4',
+			username: 'u4final',
+			name: 'SecondRename',
+			status: 'offline',
+		});
+		Presence.stop('u4', listener);
+		jest.advanceTimersByTime(5000);
+	});
+
 	it('invalidates matching users.info queries so the DM join banner refreshes', () => {
 		renderHook(() => useUsersNameChanged());
 

@@ -35,7 +35,17 @@ const pendingIdentity = new Map<UserPresence['_id'], Pick<UserPresence, 'name' |
 
 const update: EventHandlerOf<ExternalEvents, string> = (update) => {
 	if (update?._id) {
-		store.set(update._id, { ...store.get(update._id), ...update, ...(status === 'disabled' && { status: UserStatus.DISABLED }) });
+		const existing = store.get(update._id);
+		const pending = existing ? undefined : pendingIdentity.get(update._id);
+		if (!existing) {
+			pendingIdentity.delete(update._id);
+		}
+		store.set(update._id, {
+			...existing,
+			...update,
+			...pending,
+			...(status === 'disabled' && { status: UserStatus.DISABLED }),
+		});
 		uids.delete(update._id);
 	}
 };
@@ -106,22 +116,17 @@ const getPresence = ((): ((uid: UserPresence['_id']) => void) => {
 				const fallbackStatus = status === 'disabled' ? UserStatus.DISABLED : UserStatus.OFFLINE;
 
 				users.forEach(({ statusExpiresAt, ...rest }) => {
-					const pending = pendingIdentity.get(rest._id);
-					pendingIdentity.delete(rest._id);
 					if (!store.has(rest._id)) {
 						notify({
 							...rest,
 							...(statusExpiresAt && { statusExpiresAt: new Date(statusExpiresAt) }),
-							...pending,
 						});
 					}
 					currentUids.delete(rest._id);
 				});
 
 				currentUids.forEach((uid) => {
-					const pending = pendingIdentity.get(uid);
-					pendingIdentity.delete(uid);
-					notify({ _id: uid, status: fallbackStatus, ...pending });
+					notify({ _id: uid, status: fallbackStatus });
 				});
 
 				currentUids.clear();

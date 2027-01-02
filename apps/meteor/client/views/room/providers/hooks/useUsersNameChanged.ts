@@ -60,5 +60,5 @@ export const useUsersNameChanged = () => {
 				(record) => ({ ...record, fname: name }),
 			);
 		});
-	}, [notify, updateMessages]);
+	}, [notify, queryClient, updateMessages]);
 };
