@@ -30,6 +30,8 @@ const isUid = (eventType: keyof Events): eventType is UserPresence['_id'] =>
 	Boolean(eventType) && typeof eventType === 'string' && !['reset', 'remove'].includes(eventType);
 
 const uids = new Set<UserPresence['_id']>();
+const inFlightUids = new Set<UserPresence['_id']>();
+const pendingIdentity = new Map<UserPresence['_id'], Pick<UserPresence, 'name' | 'username'>>();
 
 const update: EventHandlerOf<ExternalEvents, string> = (update) => {
 	if (update?._id) {
@@ -42,6 +44,26 @@ const notify = (presence: UserPresence): void => {
 	if (presence._id) {
 		update(presence);
 		emitter.emit(presence._id, store.get(presence._id));
+	}
+};
+
+const updateIdentity = ({ _id, name, username }: Pick<UserPresence, '_id' | 'name' | 'username'>): void => {
+	if (!_id) {
+		return;
+	}
+	const patch: Pick<UserPresence, 'name' | 'username'> = {
+		...(name !== undefined && { name }),
+		...(username !== undefined && { username }),
+	};
+	if (Object.keys(patch).length === 0) {
+		return;
+	}
+	if (store.has(_id)) {
+		notify({ _id, ...patch });
+		return;
+	}
+	if (uids.has(_id) || inFlightUids.has(_id)) {
+		pendingIdentity.set(_id, { ...pendingIdentity.get(_id), ...patch });
 	}
 };
 
@@ -77,28 +99,36 @@ const getPresence = ((): ((uid: UserPresence['_id']) => void) => {
 					ids: [...currentUids],
 				};
 
+				ids.forEach((id) => inFlightUids.add(id));
+
 				const { users } = await sdk.rest.get('/v1/users.presence', params);
 
 				const fallbackStatus = status === 'disabled' ? UserStatus.DISABLED : UserStatus.OFFLINE;
 
 				users.forEach(({ statusExpiresAt, ...rest }) => {
+					const pending = pendingIdentity.get(rest._id);
+					pendingIdentity.delete(rest._id);
 					if (!store.has(rest._id)) {
 						notify({
 							...rest,
 							...(statusExpiresAt && { statusExpiresAt: new Date(statusExpiresAt) }),
+							...pending,
 						});
 					}
 					currentUids.delete(rest._id);
 				});
 
 				currentUids.forEach((uid) => {
-					notify({ _id: uid, status: fallbackStatus });
+					const pending = pendingIdentity.get(uid);
+					pendingIdentity.delete(uid);
+					notify({ _id: uid, status: fallbackStatus, ...pending });
 				});
 
 				currentUids.clear();
 			} catch {
 				fetch(delay + delay);
 			} finally {
+				ids.forEach((id) => inFlightUids.delete(id));
 				currentUids.forEach((item) => uids.add(item));
 			}
 		}, delay);
@@ -118,6 +148,7 @@ const getPresence = ((): ((uid: UserPresence['_id']) => void) => {
 		}
 
 		store.delete(uid);
+		pendingIdentity.delete(uid);
 		stop(uid);
 	});
 
@@ -156,6 +187,8 @@ const stop = (uid: UserPresence['_id'], handler: EventHandlerOf<ExternalEvents, 
 
 const reset = (): void => {
 	store.clear();
+	pendingIdentity.clear();
+	inFlightUids.clear();
 	emitter.emit('reset');
 };
 
@@ -193,6 +226,7 @@ export const Presence = {
 	reset,
 	resync,
 	notify,
+	updateIdentity,
 	store,
 	get,
 };
